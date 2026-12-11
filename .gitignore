@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+wf-out/
+worktrees/
+reports/
+.rag_index/
+.locks/
+*.so
+*.o
+*.bin

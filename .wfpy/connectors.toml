@@ -1,0 +1,9 @@
+# Project-level wfpy ACP connector configuration.
+# Override machine-specific paths or credentials in ~/.config/wfpy/connectors.toml
+# (never commit API keys here).
+
+[connectors.opencode]
+command = "opencode acp"
+model = "deepseek-v4.1-flash"
+stuck_timeout_ms = 600000
+stuck_retries = 6

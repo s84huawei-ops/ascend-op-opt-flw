@@ -1,0 +1,22 @@
+{
+  "model_name": "glm53-w4a4c8",
+  "operator_name": "quant-lightning-indexer",
+  "reference_api": "torch_npu.npu_quant_lightning_indexer",
+  "soc_version": "Ascend950DT_9582",
+  "cann_root": "/usr/local/Ascend/ascend-toolkit/latest",
+  "owned_source_dir": "",
+  "workload_description": "GLM-5.3 W4A4C8 MXFP4 decode and prefill shapes (TND / PA_BSND, fp8 indexer KV, topk=2048, sparse_mode=3)",
+  "shapes": [
+    {"name": "decode_kv2k", "q_len": 1, "kv_len": 2048, "batch": 16, "topk": 2048, "dtype": "fp8"},
+    {"name": "decode_kv16k", "q_len": 1, "kv_len": 16384, "batch": 16, "topk": 2048, "dtype": "fp8"},
+    {"name": "prefill_kv8k", "q_len": 4096, "kv_len": 8192, "batch": 1, "topk": 2048, "dtype": "fp8"}
+  ],
+  "build_command": "bash build.sh",
+  "correctness_command": "bash run_correctness.sh",
+  "benchmark_command": "bash run_benchmark.sh",
+  "profile_command": "bash run_profile.sh",
+  "model_benchmark_command": "bash run_glm_12layer_bench.sh",
+  "papers_dir": "papers",
+  "reports_root": "reports",
+  "ub_capacity_bytes": 262144
+}

@@ -1,0 +1,404 @@
+"""NPU-safe command execution with cross-process per-device locking.
+
+Because wfpy fires independent actors concurrently, two NPU benchmarks running
+on the same device would corrupt latency measurements. ``NpuDevicePool`` uses
+cross-process OS file locks (one lock per device in ``ASCEND_RT_VISIBLE_DEVICES``)
+so at most one benchmark/profile occupies any physical NPU at a time.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from lib.config import load_runtime_config
+from lib.parsers import truncate_for_small_model
+from lib.paths import LOCKS_ROOT
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None  # type: ignore[assignment]
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    """Structured result of running a build, correctness, or benchmark command."""
+
+    ok: bool
+    returncode: int
+    device_id: str
+    stdout: str
+    stderr: str
+    elapsed_s: float
+    latency_us: float | None = None
+    ub_used_bytes: int | None = None
+    ub_overflow: bool = False
+
+
+class NpuDevicePool:
+    """Exclusive cross-process lock pool over Ascend NPU device IDs."""
+
+    def __init__(self, devices: tuple[str, ...], lock_dir: Path | None = None) -> None:
+        self.devices = devices or ("0",)
+        self.lock_dir = lock_dir or LOCKS_ROOT
+        self.lock_dir.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _try_lock(fd: int) -> bool:
+        if fcntl is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                return False
+        if msvcrt is not None:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return True
+            except OSError:
+                return False
+        return True
+
+    @staticmethod
+    def _unlock(fd: int) -> None:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        elif msvcrt is not None:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+
+    @contextmanager
+    def acquire(self, poll_interval_s: float = 0.05) -> Iterator[str]:
+        """Acquire exclusive access to one free NPU device ID."""
+        while True:
+            for dev in self.devices:
+                lock_path = self.lock_dir / f"npu_{dev}.lock"
+                fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+                # Ensure at least 1 byte exists for Windows msvcrt byte-range locking
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"0")
+                if self._try_lock(fd):
+                    try:
+                        yield dev
+                    finally:
+                        self._unlock(fd)
+                        os.close(fd)
+                    return
+                os.close(fd)
+            time.sleep(poll_interval_s)
+
+
+_LATENCY_RE = re.compile(
+    r"(?:latency_us|kernel_us|median_us|mean_us|elapsed_us)\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)",
+    re.IGNORECASE,
+)
+_MODEL_MS_RE = re.compile(
+    r"(?:model_ms|ttft_ms|latency_ms|elapsed_ms)\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)",
+    re.IGNORECASE,
+)
+_UB_BYTES_RE = re.compile(
+    r"(?:ub_used_bytes|ub_bytes|unified_buffer_bytes)\s*[:=]\s*([0-9]+)",
+    re.IGNORECASE,
+)
+_UB_OVERFLOW_RE = re.compile(
+    r"(?:ub\s+overflow|unified\s+buffer\s+overflow|out\s+of\s+ub|exceeds\s+ub\s+size)",
+    re.IGNORECASE,
+)
+
+
+def parse_metrics_from_output(output: str) -> tuple[float | None, int | None, bool]:
+    """Parse latency (us), UB usage (bytes), and UB overflow flags from command output."""
+    latency_us: float | None = None
+    ub_bytes: int | None = None
+    ub_overflow = bool(_UB_OVERFLOW_RE.search(output))
+
+    # Try structured JSON line first
+    for line in reversed(output.splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    for k in ("latency_us", "median_us", "kernel_us", "model_ms"):
+                        if k in obj and isinstance(obj[k], (int, float)):
+                            latency_us = float(obj[k])
+                            break
+                    if "ub_used_bytes" in obj and isinstance(obj["ub_used_bytes"], int):
+                        ub_bytes = int(obj["ub_used_bytes"])
+                    if obj.get("ub_overflow"):
+                        ub_overflow = True
+                    if latency_us is not None or ub_bytes is not None:
+                        return latency_us, ub_bytes, ub_overflow
+            except json.JSONDecodeError:
+                pass
+
+    lat_m = _LATENCY_RE.search(output)
+    if lat_m:
+        latency_us = float(lat_m.group(1))
+    else:
+        ms_m = _MODEL_MS_RE.search(output)
+        if ms_m:
+            latency_us = float(ms_m.group(1))
+
+    ub_m = _UB_BYTES_RE.search(output)
+    if ub_m:
+        ub_bytes = int(ub_m.group(1))
+
+    return latency_us, ub_bytes, ub_overflow
+
+
+def _dry_run_result(
+    stage: str,
+    cwd: Path,
+    device_id: str,
+    ub_capacity_bytes: int = 262144,
+) -> CommandResult:
+    """Deterministic simulator used when ``ASCEND_OPT_DRY_RUN_NPU=1`` (offline CI/mock runs).
+
+    Reads marker files/directives inside ``cwd`` if present so tests can exercise
+    pass, compile failure, accuracy failure, ceiling-test skip, and UB overflow!
+    """
+    marker_file = cwd / ".dry_run_state.json"
+    state: dict[str, object] = {}
+    if marker_file.exists():
+        try:
+            state = json.loads(marker_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            state = {}
+
+    # Also inspect any patched kernel text for explicit dry-run directives
+    patch_text = ""
+    for candidate in sorted(cwd.glob("*.cpp")) + sorted(cwd.glob("*.patch")):
+        try:
+            patch_text += "\n" + candidate.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            pass
+
+    digest = int(hashlib.sha256(f"{cwd.name}:{stage}".encode()).hexdigest()[:8], 16)
+
+    if stage == "build":
+        if state.get("fail_build") or "FORCE_COMPILE_ERROR" in patch_text:
+            return CommandResult(
+                ok=False,
+                returncode=1,
+                device_id=device_id,
+                stdout="",
+                stderr="bisheng: error: undeclared identifier in Ascend C kernel (dry-run)",
+                elapsed_s=0.01,
+                ub_overflow=False,
+            )
+        ub_used = int(state.get("ub_used_bytes", 163840))
+        if "UB_OVERFLOW_TEST" in patch_text and "UB_RELIEF_APPLIED" not in patch_text:
+            ub_used = ub_capacity_bytes + 32768
+            return CommandResult(
+                ok=False,
+                returncode=2,
+                device_id=device_id,
+                stdout="",
+                stderr=(
+                    f"ccec: error: Unified Buffer overflow: requested {ub_used} bytes "
+                    f"exceeds UB size {ub_capacity_bytes}"
+                ),
+                elapsed_s=0.01,
+                ub_used_bytes=ub_used,
+                ub_overflow=True,
+            )
+        if "UB_RELIEF_APPLIED" in patch_text:
+            ub_used = max(98304, ub_capacity_bytes - 65536)
+        return CommandResult(
+            ok=True,
+            returncode=0,
+            device_id=device_id,
+            stdout=json.dumps({"stage": "build", "ub_used_bytes": ub_used}),
+            stderr="",
+            elapsed_s=0.01,
+            ub_used_bytes=ub_used,
+            ub_overflow=False,
+        )
+
+    if stage == "correctness":
+        if state.get("fail_accuracy") or "FORCE_ACCURACY_ERROR" in patch_text:
+            return CommandResult(
+                ok=False,
+                returncode=1,
+                device_id=device_id,
+                stdout="",
+                stderr="accuracy mismatch: max_abs_diff=1.25e-1 exceeds tolerance (dry-run)",
+                elapsed_s=0.01,
+            )
+        return CommandResult(
+            ok=True,
+            returncode=0,
+            device_id=device_id,
+            stdout="correctness: PASS (max_abs_diff=0.0, topk_overlap=1.000)",
+            stderr="",
+            elapsed_s=0.01,
+        )
+
+    if stage == "dummy_benchmark":
+        baseline_us = float(state.get("baseline_us", 120.0))
+        if state.get("dummy_no_bottleneck") or "NO_BOTTLENECK" in patch_text:
+            dummy_us = baseline_us * 0.992
+        else:
+            # 12% to 24% ceiling reduction depending on chunk/hypothesis
+            reduction = 0.12 + (digest % 13) * 0.01
+            dummy_us = round(baseline_us * (1.0 - reduction), 3)
+        return CommandResult(
+            ok=True,
+            returncode=0,
+            device_id=device_id,
+            stdout=json.dumps({"stage": "dummy_benchmark", "latency_us": dummy_us}),
+            stderr="",
+            elapsed_s=0.01,
+            latency_us=dummy_us,
+        )
+
+    if stage == "profile":
+        baseline_us = float(state.get("baseline_us", 120.0))
+        ub_used = int(state.get("ub_used_bytes", 172032))
+        payload = {
+            "latency_us": baseline_us,
+            "ub_used_bytes": ub_used,
+            "mte2_ratio": 0.64,
+            "vector_ratio": 0.52,
+            "cube_ratio": 0.41,
+            "scalar_ratio": 0.14,
+            "fixpipe_ratio": 0.19,
+            "stall_summary": (
+                "High MTE2 wait cycles on KV page loads (64% active) and Vector TopK "
+                "reduction stalls (52% active); UB usage at 168 KB / 256 KB."
+            ),
+        }
+        return CommandResult(
+            ok=True,
+            returncode=0,
+            device_id=device_id,
+            stdout=json.dumps(payload),
+            stderr="",
+            elapsed_s=0.01,
+            latency_us=baseline_us,
+            ub_used_bytes=ub_used,
+        )
+
+    if stage == "model_benchmark":
+        # 12-layer GLM benchmark in ms
+        baseline_ms = float(state.get("baseline_model_ms", 347.44))
+        speedup = float(state.get("expected_model_speedup", 1.075))
+        opt_ms = round(baseline_ms / speedup, 3)
+        return CommandResult(
+            ok=True,
+            returncode=0,
+            device_id=device_id,
+            stdout=json.dumps({"model_ms": opt_ms, "baseline_model_ms": baseline_ms}),
+            stderr="",
+            elapsed_s=0.02,
+            latency_us=opt_ms,
+        )
+
+    # Default: operator benchmark
+    baseline_us = float(state.get("baseline_us", 120.0))
+    if state.get("fail_speedup") or "FORCE_REGRESSION" in patch_text:
+        opt_us = round(baseline_us * 1.03, 3)
+    elif "latency_us" in state:
+        opt_us = float(state["latency_us"])
+    else:
+        gain = 0.06 + (digest % 9) * 0.01
+        opt_us = round(baseline_us * (1.0 - gain), 3)
+    ub_used = int(state.get("ub_used_bytes", 184320))
+    if "UB_RELIEF_APPLIED" in patch_text:
+        ub_used = max(98304, ub_capacity_bytes - 65536)
+    return CommandResult(
+        ok=True,
+        returncode=0,
+        device_id=device_id,
+        stdout=json.dumps({"stage": stage, "latency_us": opt_us, "ub_used_bytes": ub_used}),
+        stderr="",
+        elapsed_s=0.01,
+        latency_us=opt_us,
+        ub_used_bytes=ub_used,
+    )
+
+
+def run_on_npu(
+    command: str,
+    cwd: Path,
+    *,
+    stage: str,
+    needs_npu_lock: bool = True,
+    timeout_s: int = 1200,
+    ub_capacity_bytes: int = 262144,
+    extra_env: dict[str, str] | None = None,
+) -> CommandResult:
+    """Execute a build/test/benchmark command with optional exclusive NPU device lock."""
+    cfg = load_runtime_config()
+    pool = NpuDevicePool(cfg.npu_devices)
+
+    def _exec(device_id: str) -> CommandResult:
+        if cfg.dry_run_npu:
+            return _dry_run_result(stage, cwd, device_id, ub_capacity_bytes=ub_capacity_bytes)
+
+        env = os.environ.copy()
+        env["ASCEND_RT_VISIBLE_DEVICES"] = device_id
+        env["NPU_DEVICE_ID"] = device_id
+        if extra_env:
+            env.update(extra_env)
+
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run(
+                command,
+                cwd=str(cwd),
+                shell=True,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                env=env,
+                check=False,
+            )
+            elapsed = time.monotonic() - t0
+            combined = f"{proc.stdout}\n{proc.stderr}"
+            lat_us, ub_bytes, ub_ovf = parse_metrics_from_output(combined)
+            return CommandResult(
+                ok=proc.returncode == 0 and not ub_ovf,
+                returncode=proc.returncode,
+                device_id=device_id,
+                stdout=truncate_for_small_model(proc.stdout, 4000),
+                stderr=truncate_for_small_model(proc.stderr, 4000),
+                elapsed_s=round(elapsed, 3),
+                latency_us=lat_us,
+                ub_used_bytes=ub_bytes,
+                ub_overflow=ub_ovf,
+            )
+        except subprocess.TimeoutExpired as exc:
+            elapsed = time.monotonic() - t0
+            return CommandResult(
+                ok=False,
+                returncode=124,
+                device_id=device_id,
+                stdout="",
+                stderr=f"Command timed out after {timeout_s}s: {exc}",
+                elapsed_s=round(elapsed, 3),
+            )
+
+    if needs_npu_lock:
+        with pool.acquire() as device_id:
+            return _exec(device_id)
+    return _exec(cfg.npu_devices[0])
