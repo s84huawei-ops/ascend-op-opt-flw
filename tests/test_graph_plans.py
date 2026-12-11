@@ -31,7 +31,7 @@ def test_wfpy_plan_exports_valid_graphs() -> None:
         ("src/optimize_from_owned.py", "optimize_from_owned", 7),
         ("src/workflows/prep_and_own.py", "prep_and_own", 9),
         ("src/workflows/profile_and_split.py", "profile_and_split", 5),
-        ("src/workflows/chunk_research_and_hyp.py", "chunk_research_and_hyp", 6),
+        ("src/workflows/chunk_research_and_hyp.py", "chunk_research_and_hyp", 9),
         ("src/workflows/hypothesis_eval.py", "hypothesis_eval", 9),
         ("src/workflows/merge_and_report.py", "merge_and_report", 5),
     ):
@@ -58,6 +58,7 @@ def test_wfpy_skills_resolves_all_project_skills() -> None:
         "build-owned-acl",
         "profile-operator",
         "split-chunks",
+        "web-research",
         "chunk-research",
         "hypothesize-opt",
         "dummy-ablation",

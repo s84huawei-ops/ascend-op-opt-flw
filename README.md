@@ -20,8 +20,8 @@ Designed specifically to keep **per-agent context tiny** so small, fast models s
   - `NpuRunner` serializes execution per physical NPU via cross-process file locks across `ASCEND_RT_VISIBLE_DEVICES`, while running hypotheses in isolated workspaces/worktrees.
 - **Unified Buffer (UB)-aware Merge**:
   - Incrementally composes winning patches; if combining patches hits UB overflow or pressure regression, triggers a dedicated **UB-relief** enabler micro-cycle.
-- **Zero-infra local Paper RAG + W3 research**:
-  - Indexes `.pdf`, `.md`, and `.txt` files under `papers/` with pure-Python BM25 (optional `pypdf` for PDFs) and feeds bounded `<1000`-token excerpts to Node 7 alongside live W3 search instructions.
+- **Zero-infra local Paper RAG + dedicated W3 agent**:
+  - Runs local pure-Python BM25 search over `papers/` and a dedicated `WebResearchAgent` (W3-only) **in parallel**, then joins both compact results into `ResearchChunkAgent` for low-context synthesis.
 - **Structured Markdown reports**:
   ```text
   reports/

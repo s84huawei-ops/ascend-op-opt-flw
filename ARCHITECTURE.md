@@ -20,7 +20,10 @@
                                          |
                                          v
                                    DispatchChunks (dynamic wfpy child graph, max_workers=W)
-                                     ├── chunk_01: RAG -> Node 7 (Research) -> Node 8 (Hypotheses)
+                                     ├── chunk_01: PrepareChunkResearch
+                                     │              ├─> RunRagQuery (papers/ BM25) ──┐
+                                     │              └─> WebResearchAgent (W3 only) ──┴─> MergeResearchInputs
+                                     │              -> Node 7 (ResearchChunkAgent) -> Node 8 (Hypotheses)
                                      │              -> AssignHypothesisIds -> DispatchHypotheses (child graph)
                                      │                   ├── hyp_01: Node 9 (LCG Dummy Ceiling)
                                      │                   │            └─ if bottleneck -> Node 10 <-> Node 11 (Verify)
@@ -46,7 +49,7 @@
 | 4 | `VerifyOwnedAcl` | `@task` | Fail-fast gate: build → torch-free launch → accuracy → parity; routes retries to Node 3 (`max_retries`) |
 | 5 | `DesignMeasurement` + `RunProfiler` | `@agent` + `@task` | Creates repeatable timing/profiling harness; runs `msprof` and parses pipe counters (MTE2, Vector, Cube, Scalar, FixPipe, UB) |
 | 6 | `SplitChunks` | `@agent` | Splits owned Ascend C kernel into logical, non-overlapping chunks informed by `ProfileSummary` |
-| 7 | `RunRagQuery` + `ResearchChunk` | `@task` + `@agent` | Retrieves compact BM25 excerpts from `papers/` + W3 search → writes `00-research.md` (`ResearchBrief`) |
+| 7 | `PrepareChunkResearch` + `RunRagQuery` + `WebResearchAgent` + `MergeResearchInputs` + `ResearchChunkAgent` | `@task` + `@task` + `@agent` + `@task` + `@agent` | Runs local BM25 `papers/` RAG and dedicated W3 `WebResearchAgent` in parallel, joins their outputs, and synthesizes `00-research.md` (`ResearchBrief`) |
 | 8 | `GenerateHypotheses` + `AssignHypothesisIds` | `@agent` + `@task` | Proposes concrete per-chunk hypotheses (`speedup` or `ub_relief`) with deterministic `01-..`, `02-..` IDs |
 | 9 | `WriteDummyOp` + `VerifyDummyAblation` | `@agent` + `@task` | Replaces chunk with safe, input-dependent $O(1)$ LCG dummy (blocks upstream DCE & downstream constant folding); measures ceiling speedup |
 | 10 | `OptLoopDispatch` + `ImplementOptimization` | `@task` + `@agent` | Implements optimization patch in isolated worktree for confirmed bottlenecks |

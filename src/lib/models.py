@@ -210,6 +210,15 @@ class ChunkPlan:
 
 
 @dataclass(frozen=True)
+class ChunkResearchMeta:
+    """Loaded per-chunk metadata fanned out to RunRagQuery and WebResearchAgent."""
+
+    profile: ProfileSummary
+    chunk: ChunkSpec
+    chunk_report_dir: str
+
+
+@dataclass(frozen=True)
 class RagContext:
     """Compact local paper RAG hits handed into Node 7."""
 
