@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from lib.config import load_runtime_config
 from lib.models import HypothesisOutcome, OptAttemptRequest, OptEvalToken
 from lib.npu_runner import run_on_npu
 from lib.parsers import extract_json_object, truncate_for_small_model
+from lib.paths import join_target_path
 from wfpy import Port, action, task
 
 
@@ -27,13 +26,14 @@ class EvaluateOptimization:
         hyp = ab.hypothesis
         profile = ab.research.profile
         run_spec = profile.run_spec
-        wt = Path(req.worktree_dir)
+        exec_target = run_spec.execution
 
         data = extract_json_object(reply, default={})
         raw_patch = str(data.get("patch_file", "optimization.patch")).strip()
-        patch_path = Path(raw_patch)
-        if not patch_path.is_absolute():
-            patch_path = wt / raw_patch
+        if raw_patch.startswith("/") or (len(raw_patch) > 1 and raw_patch[1] == ":"):
+            patch_path_str = raw_patch
+        else:
+            patch_path_str = join_target_path(req.worktree_dir, raw_patch, execution=exec_target)
         opt_summary = str(data.get("optimization_summary", hyp.mechanism))
 
         bottleneck_s = (
@@ -69,7 +69,7 @@ class EvaluateOptimization:
                 research_summary=ab.research.summary_markdown,
                 report_path=hyp.report_path,
                 worktree_dir=req.worktree_dir,
-                patch_file=str(patch_path),
+                patch_file=patch_path_str,
                 bottleneck_confirmed=True,
                 baseline_us=ab.baseline_us,
                 dummy_us=ab.dummy_us,
@@ -92,8 +92,9 @@ class EvaluateOptimization:
         # 1. Fail-fast compile
         build = run_on_npu(
             run_spec.build_command,
-            wt,
+            req.worktree_dir,
             stage="build",
+            execution=exec_target,
             needs_npu_lock=False,
             ub_capacity_bytes=run_spec.ub_capacity_bytes,
         )
@@ -110,8 +111,9 @@ class EvaluateOptimization:
         # 2. Fail-fast numerical accuracy check
         acc = run_on_npu(
             run_spec.correctness_command,
-            wt,
+            req.worktree_dir,
             stage="correctness",
+            execution=exec_target,
             needs_npu_lock=True,
             ub_capacity_bytes=run_spec.ub_capacity_bytes,
         )
@@ -128,8 +130,9 @@ class EvaluateOptimization:
         # 3. Exclusive NPU operator benchmark
         bench = run_on_npu(
             run_spec.benchmark_command,
-            wt,
+            req.worktree_dir,
             stage="opt_benchmark",
+            execution=exec_target,
             needs_npu_lock=True,
             ub_capacity_bytes=run_spec.ub_capacity_bytes,
         )
@@ -142,8 +145,6 @@ class EvaluateOptimization:
         ub_delta = ub_used - profile.ub_used_bytes
         speedup = (ab.baseline_us / opt_us) if opt_us > 0 else 1.0
 
-        # Accept speedup hypotheses meeting speedup threshold, OR ub_relief enablers
-        # that free UB without regressing latency beyond 2%.
         if hyp.kind == "ub_relief":
             passed = bench.ok and (
                 speedup >= 0.98 and (ub_delta < 0 or speedup >= cfg.opt_min_speedup)

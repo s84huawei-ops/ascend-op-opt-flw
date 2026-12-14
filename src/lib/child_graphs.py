@@ -22,7 +22,7 @@ from lib.models import (
     HypothesisPlan,
     to_json_dict,
 )
-from lib.paths import SRC_ROOT, slugify
+from lib.paths import SRC_ROOT
 
 
 def _run_child_wfpy_cli(
@@ -80,8 +80,8 @@ def run_chunks_child_workflow(
     """Generate and execute a child wfpy graph with one parallel branch per chunk."""
     cfg = load_runtime_config()
     child_work_root.mkdir(parents=True, exist_ok=True)
-    out_dir = child_work_root / "wf-child-chunks"
-    run_id = "chunks-fanout"
+    out_dir = child_work_root / "o"
+    run_id = "c"
 
     if not chunk_plan.chunks:
         return [], str(out_dir / run_id)
@@ -92,10 +92,10 @@ def run_chunks_child_workflow(
     body_lines: list[str] = []
 
     for chunk in chunk_plan.chunks:
-        tag = f"chunk_{chunk.chunk_index:02d}_{slugify(chunk.chunk_name, 16).replace('-', '_')}"
+        tag = f"c{chunk.chunk_index:02d}"
         in_port = f"In_{tag}"
         out_port = f"Out_{tag}"
-        payload_file = child_work_root / f"{tag}_input.json"
+        payload_file = child_work_root / f"{tag}_in.json"
         payload_file.write_text(
             json.dumps(
                 {
@@ -109,9 +109,9 @@ def run_chunks_child_workflow(
         inputs_dict[in_port] = str(payload_file)
         wf_input_types.append(f'"{in_port}": str')
         wf_output_types.append(f'"{out_port}": str')
-        body_lines.append(f"    branch_{tag} = chunk_research_and_hyp()")
-        body_lines.append(f'    connect("{in_port}", branch_{tag}.ChunkPayloadPath)')
-        body_lines.append(f'    connect(branch_{tag}.ChunkOutcomesPath, "{out_port}")')
+        body_lines.append(f"    {tag} = chunk_research_and_hyp()")
+        body_lines.append(f'    connect("{in_port}", {tag}.ChunkPayloadPath)')
+        body_lines.append(f'    connect({tag}.ChunkOutcomesPath, "{out_port}")')
 
     module_code = (
         "from wfpy import connect, workflow\n"
@@ -121,16 +121,18 @@ def run_chunks_child_workflow(
         f"    outputs={{{', '.join(wf_output_types)}}},\n"
         f"    max_workers={cfg.max_workers},\n"
         f")\n"
-        "def generated_chunks_fanout() -> None:\n" + "\n".join(body_lines) + "\n"
+        "def generated_chunks_fanout() -> None:\n"
+        + "\n".join(body_lines)
+        + "\n"
     )
-    gen_file = child_work_root / "generated_chunks_fanout.py"
+    gen_file = child_work_root / "chunks_fanout.py"
     gen_file.write_text(module_code, encoding="utf-8")
 
     outputs = _run_child_wfpy_cli(gen_file, out_dir, run_id, inputs_dict)
 
     all_outcomes: list[HypothesisOutcome] = []
     for chunk in chunk_plan.chunks:
-        tag = f"chunk_{chunk.chunk_index:02d}_{slugify(chunk.chunk_name, 16).replace('-', '_')}"
+        tag = f"c{chunk.chunk_index:02d}"
         out_port = f"Out_{tag}"
         tokens = outputs.get(out_port, [])
         if not tokens:
@@ -151,8 +153,8 @@ def run_hypotheses_child_workflow(
     """Generate and execute a child wfpy graph with one parallel branch per hypothesis."""
     cfg = load_runtime_config()
     child_work_root.mkdir(parents=True, exist_ok=True)
-    out_dir = child_work_root / "wf-child-hyps"
-    run_id = f"hyps-chunk-{hyp_plan.research.chunk.chunk_index:02d}"
+    out_dir = child_work_root / "o"
+    run_id = f"h{hyp_plan.research.chunk.chunk_index:02d}"
 
     if not hyp_plan.hypotheses:
         return [], str(out_dir / run_id)
@@ -163,10 +165,10 @@ def run_hypotheses_child_workflow(
     body_lines: list[str] = []
 
     for hyp in hyp_plan.hypotheses:
-        tag = f"hyp_{hyp.hyp_index:02d}_{slugify(hyp.hyp_name, 16).replace('-', '_')}"
+        tag = f"h{hyp.hyp_index:02d}"
         in_port = f"In_{tag}"
         out_port = f"Out_{tag}"
-        payload_file = child_work_root / f"{tag}_input.json"
+        payload_file = child_work_root / f"{tag}_in.json"
         payload_file.write_text(
             json.dumps(
                 {
@@ -180,9 +182,9 @@ def run_hypotheses_child_workflow(
         inputs_dict[in_port] = str(payload_file)
         wf_input_types.append(f'"{in_port}": str')
         wf_output_types.append(f'"{out_port}": str')
-        body_lines.append(f"    branch_{tag} = hypothesis_eval()")
-        body_lines.append(f'    connect("{in_port}", branch_{tag}.HypPayloadPath)')
-        body_lines.append(f'    connect(branch_{tag}.OutcomePath, "{out_port}")')
+        body_lines.append(f"    {tag} = hypothesis_eval()")
+        body_lines.append(f'    connect("{in_port}", {tag}.HypPayloadPath)')
+        body_lines.append(f'    connect({tag}.OutcomePath, "{out_port}")')
 
     module_code = (
         "from wfpy import connect, workflow\n"
@@ -192,16 +194,18 @@ def run_hypotheses_child_workflow(
         f"    outputs={{{', '.join(wf_output_types)}}},\n"
         f"    max_workers={cfg.max_workers},\n"
         f")\n"
-        "def generated_hyps_fanout() -> None:\n" + "\n".join(body_lines) + "\n"
+        "def generated_hyps_fanout() -> None:\n"
+        + "\n".join(body_lines)
+        + "\n"
     )
-    gen_file = child_work_root / "generated_hyps_fanout.py"
+    gen_file = child_work_root / "hyps_fanout.py"
     gen_file.write_text(module_code, encoding="utf-8")
 
     outputs = _run_child_wfpy_cli(gen_file, out_dir, run_id, inputs_dict)
 
     outcomes: list[HypothesisOutcome] = []
     for hyp in hyp_plan.hypotheses:
-        tag = f"hyp_{hyp.hyp_index:02d}_{slugify(hyp.hyp_name, 16).replace('-', '_')}"
+        tag = f"h{hyp.hyp_index:02d}"
         out_port = f"Out_{tag}"
         tokens = outputs.get(out_port, [])
         if not tokens:

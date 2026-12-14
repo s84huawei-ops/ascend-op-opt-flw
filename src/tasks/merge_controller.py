@@ -11,15 +11,16 @@ import json
 import shutil
 from pathlib import Path
 
+from lib.config import load_runtime_config
 from lib.models import (
     AllHypothesesSummary,
     HypothesisOutcome,
     MergeResult,
     MergeStepRecord,
 )
-from lib.npu_runner import run_on_npu
+from lib.npu_runner import format_execution_context, run_on_npu
 from lib.parsers import extract_json_object
-from lib.paths import create_isolated_workspace
+from lib.paths import create_isolated_workspace, join_target_path
 from wfpy import Port, action, task
 
 
@@ -63,6 +64,17 @@ class MergeController:
         ]
 
     def _save_snapshot(self) -> None:
+        assert self._summary is not None
+        cfg = load_runtime_config()
+        exec_target = self._summary.profile.run_spec.execution
+        if exec_target.is_remote and not cfg.dry_run_npu:
+            create_isolated_workspace(
+                self._merged_dir,
+                self._snapshot_dir,
+                execution=exec_target,
+                dry_run=False,
+            )
+            return
         src = Path(self._merged_dir)
         snap = Path(self._snapshot_dir)
         if snap.exists():
@@ -70,6 +82,17 @@ class MergeController:
         shutil.copytree(src, snap)
 
     def _restore_snapshot(self) -> None:
+        assert self._summary is not None
+        cfg = load_runtime_config()
+        exec_target = self._summary.profile.run_spec.execution
+        if exec_target.is_remote and not cfg.dry_run_npu:
+            create_isolated_workspace(
+                self._snapshot_dir,
+                self._merged_dir,
+                execution=exec_target,
+                dry_run=False,
+            )
+            return
         src = Path(self._merged_dir)
         snap = Path(self._snapshot_dir)
         if snap.exists():
@@ -104,6 +127,7 @@ class MergeController:
         self._ub_retries_current = 0
         self._save_snapshot()
 
+        exec_target = self._summary.profile.run_spec.execution
         req = {
             "merged_workspace_dir": self._merged_dir,
             "already_applied": list(self._applied),
@@ -115,31 +139,34 @@ class MergeController:
             "current_merged_us": self._best_us,
             "current_ub_used_bytes": self._best_ub,
             "ub_capacity_bytes": self._summary.profile.ub_capacity_bytes,
+            "execution": format_execution_context(exec_target, self._merged_dir),
         }
         return {"ToMergeAgent": json.dumps(req, indent=2)}
 
     def _evaluate_merged(self, *, after_ub_relief: bool, agent_note: str) -> dict[str, object]:
         assert self._summary is not None
         assert self._current is not None
+        cfg = load_runtime_config()
         run_spec = self._summary.profile.run_spec
+        exec_target = run_spec.execution
         baseline_us = self._summary.profile.baseline_us or 120.0
-        merged_path = Path(self._merged_dir)
         cand_id = _hyp_uid(self._current)
 
         # In dry-run mode, simulate UB_RELIEF_APPLIED marker when coming back from UbReliefAgent
-        if after_ub_relief:
-            marker = merged_path / "ub_relief_applied.patch"
+        if after_ub_relief and cfg.dry_run_npu:
+            marker = Path(self._merged_dir) / "ub_relief_applied.patch"
             marker.write_text("// UB_RELIEF_APPLIED\n", encoding="utf-8")
 
         build = run_on_npu(
             run_spec.build_command,
-            merged_path,
+            self._merged_dir,
             stage="build",
+            execution=exec_target,
             needs_npu_lock=False,
             ub_capacity_bytes=run_spec.ub_capacity_bytes,
         )
 
-        # Trigger UB-relief micro-loop if compile hit Unified Buffer overflow!
+        # Trigger UB-relief micro-loop if compile hit Unified Buffer overflow
         if build.ub_overflow and self._ub_retries_current < self.ub_relief_budget:
             self._ub_retries_current += 1
             self._ub_relief_total += 1
@@ -150,6 +177,7 @@ class MergeController:
                 "reported_ub_used_bytes": build.ub_used_bytes,
                 "ub_relief_attempt": self._ub_retries_current,
                 "compiler_error": build.stderr,
+                "execution": format_execution_context(exec_target, self._merged_dir),
                 "available_ub_relief_hypotheses": [
                     {
                         "id": _hyp_uid(o),
@@ -178,8 +206,9 @@ class MergeController:
 
         acc = run_on_npu(
             run_spec.correctness_command,
-            merged_path,
+            self._merged_dir,
             stage="correctness",
+            execution=exec_target,
             needs_npu_lock=True,
             ub_capacity_bytes=run_spec.ub_capacity_bytes,
         )
@@ -199,8 +228,9 @@ class MergeController:
 
         bench = run_on_npu(
             run_spec.benchmark_command,
-            merged_path,
+            self._merged_dir,
             stage="merge_benchmark",
+            execution=exec_target,
             needs_npu_lock=True,
             ub_capacity_bytes=run_spec.ub_capacity_bytes,
         )
@@ -211,7 +241,6 @@ class MergeController:
             else (build.ub_used_bytes or self._best_ub)
         )
 
-        # Keep if latency improves (or UB-relief patch frees UB without >1% regression)
         improves = new_us <= self._best_us
         ub_relief_win = (
             self._current.kind == "ub_relief"
@@ -254,6 +283,7 @@ class MergeController:
         produces={"ToMergeAgent": 1, "MergedOut": 1},
     )
     def start_merge(self, summary: AllHypothesesSummary) -> dict[str, object]:
+        cfg = load_runtime_config()
         self._summary = summary
         self._best_us = summary.profile.baseline_us or 120.0
         self._best_ub = summary.profile.ub_used_bytes
@@ -261,10 +291,31 @@ class MergeController:
         self._steps = []
         self._ub_relief_total = 0
 
-        base_dir = Path(summary.profile.owned_dir)
-        ws_root = Path(summary.profile.run_spec.workspace_dir) / "merged_final"
-        self._merged_dir = str(create_isolated_workspace(base_dir, ws_root / "workspace"))
-        self._snapshot_dir = str(ws_root / "snapshot")
+        exec_target = summary.profile.run_spec.execution
+        merged_dst = join_target_path(
+            summary.profile.run_spec.workspace_dir,
+            "merged_final",
+            "workspace",
+            execution=exec_target,
+        )
+        snap_dst = join_target_path(
+            summary.profile.run_spec.workspace_dir,
+            "merged_final",
+            "snapshot",
+            execution=exec_target,
+        )
+        wt = create_isolated_workspace(
+            summary.profile.owned_dir,
+            merged_dst,
+            execution=exec_target,
+            dry_run=cfg.dry_run_npu,
+        )
+        self._merged_dir = (
+            str(wt).replace("\\", "/")
+            if (exec_target.is_remote and not cfg.dry_run_npu)
+            else str(wt)
+        )
+        self._snapshot_dir = snap_dst
 
         winners = [o for o in summary.outcomes if o.succeeded]
         winners.sort(key=lambda o: (-o.operator_speedup, o.chunk_index, o.hyp_index))

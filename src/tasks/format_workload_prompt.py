@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from lib.models import RunSpec
+from lib.npu_runner import format_execution_context
 from wfpy import Port, action, task
 
 
@@ -21,13 +22,15 @@ class FormatWorkloadPrompt:
     def build_request(self, run_spec: RunSpec) -> dict[str, object]:
         brief = {
             "model_name": run_spec.model_name,
+            "model_path": run_spec.model_path,
             "operator_name": run_spec.operator_name,
             "reference_api": run_spec.reference_api,
             "soc_version": run_spec.soc_version,
             "cann_root": run_spec.cann_root,
             "workload_description": run_spec.workload_description,
             "shapes": list(run_spec.shapes),
-            "workspace_dir": run_spec.workspace_dir,
+            "model_benchmark_command": run_spec.model_benchmark_command,
+            "execution": format_execution_context(run_spec.execution, run_spec.workspace_dir),
         }
         return {
             "AgentRequest": json.dumps(brief, indent=2),

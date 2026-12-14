@@ -1,0 +1,36 @@
+{
+  "model_name": "deepseek-v3.2",
+  "model_path": "/mnt/paas/models/DeepSeek-V3.2",
+  "operator_name": "sparse-flash-attention",
+  "reference_api": "torch_npu.npu_sparse_flash_attention",
+  "soc_version": "Ascend950DT_9582",
+  "cann_root": "/usr/local/Ascend/ascend-toolkit/latest",
+  "owned_source_dir": "",
+  "workload_description": "DeepSeek-V3.2 Sparse Flash Attention (SFA) decode and prefill shapes inside the Ascend Docker container",
+  "shapes": [
+    {"name": "decode_kv4k", "q_len": 1, "kv_len": 4096, "batch": 16, "topk": 2048, "dtype": "bf16"},
+    {"name": "decode_kv32k", "q_len": 1, "kv_len": 32768, "batch": 16, "topk": 2048, "dtype": "bf16"},
+    {"name": "prefill_kv8k", "q_len": 4096, "kv_len": 8192, "batch": 1, "topk": 2048, "dtype": "bf16"}
+  ],
+  "agent": {
+    "connector": "codeagent",
+    "model": "deepseek-v4.1-flash"
+  },
+  "execution": {
+    "mode": "local",
+    "work_root": "/workspace/op_workspace",
+    "ssh_host": "",
+    "docker_container": "",
+    "docker_mount_host": "",
+    "docker_mount_container": "",
+    "shell_setup": "source /usr/local/Ascend/ascend-toolkit/set_env.sh"
+  },
+  "build_command": "bash build.sh",
+  "correctness_command": "bash run_correctness.sh",
+  "benchmark_command": "bash run_benchmark.sh",
+  "profile_command": "bash run_profile.sh",
+  "model_benchmark_command": "bash run_model_bench.sh",
+  "papers_dir": "papers",
+  "reports_root": "reports",
+  "ub_capacity_bytes": 262144
+}

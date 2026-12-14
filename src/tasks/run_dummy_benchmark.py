@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from lib.config import load_runtime_config
 from lib.models import DummyAblationResult, DummyWorktreeMeta
 from lib.npu_runner import run_on_npu
@@ -25,16 +23,15 @@ class RunDummyBenchmark:
         cfg = load_runtime_config()
         run_spec = meta.research.profile.run_spec
         baseline_us = meta.research.profile.baseline_us or 120.0
-        wt = Path(meta.worktree_dir)
 
         data = extract_json_object(reply, default={})
         diff_summary = str(data.get("dummy_diff_summary", "Applied O(1) LCG dummy stub."))
 
-        # Compile dummy kernel (accuracy intentionally skipped during Node 9 ablation)
         build = run_on_npu(
             run_spec.build_command,
-            wt,
+            meta.worktree_dir,
             stage="build",
+            execution=run_spec.execution,
             needs_npu_lock=False,
             ub_capacity_bytes=run_spec.ub_capacity_bytes,
         )
@@ -54,8 +51,9 @@ class RunDummyBenchmark:
 
         bench = run_on_npu(
             run_spec.benchmark_command,
-            wt,
+            meta.worktree_dir,
             stage="dummy_benchmark",
+            execution=run_spec.execution,
             needs_npu_lock=True,
             ub_capacity_bytes=run_spec.ub_capacity_bytes,
         )

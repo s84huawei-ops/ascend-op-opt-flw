@@ -2,7 +2,18 @@
 
 Automated, low-context **Ascend C operator optimization** built on [huawei-csl/wfpy](https://github.com/huawei-csl/wfpy) actor-dataflow semantics and inspired by the six-stage [LuKA](https://gitcode.com/RagFull/LuKA) methodology.
 
-Designed specifically to keep **per-agent context tiny** so small, fast models such as **DeepSeek-v4.1-flash** (driven via **Huawei OpenCode** over ACP) can systematically reproduce, profile, ablate, optimize, merge, and benchmark Ascend NPU kernels.
+Designed specifically to keep **per-agent context tiny** so small, fast models such as **DeepSeek-v4.1-flash** (driven via **CodeAgent** over ACP) or **Gemini CLI** can systematically reproduce, profile, ablate, optimize, merge, and benchmark Ascend NPU kernels across pluggable execution targets.
+
+## Execution Targets & Profiles
+
+Every run JSON config declares both an `agent` connector/model and an `execution` target (`mode`: `local`, `local_docker`, `ssh`, or `ssh_docker`, plus a user-configurable `work_root` or `ASCEND_OPT_WORK_ROOT`):
+
+1. **Variant 1 — CodeAgent inside Docker (`configs/deepseek_v32_sfa_codeagent_docker.json`)**:
+   - `wfpy` and `codeagent` run directly inside the Ascend Docker container (`execution.mode = "local"`, `work_root = "/workspace/op_workspace"`).
+   - Launch: `./run.sh codeagent-sfa`
+2. **Variant 2 — Gemini over `ssh huawei-blue-npu` + Docker (`configs/deepseek_v32_sfa_gemini_ssh_docker.json`)**:
+   - `wfpy` and `gemini` run on your workstation while isolated worktrees, builds, `msprof`, and NPU benchmarks execute remotely inside the Docker container on `huawei-blue-npu` under `/home/s84435910/op_workspace` (`execution.mode = "ssh_docker"`). Reports remain local under `reports/`.
+   - Set `execution.docker_container` in the JSON config and launch: `./run.sh gemini-sfa`
 
 ## Highlights
 
@@ -85,10 +96,11 @@ ASCEND_OPT_NPU_DEVICES=0,1 \
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ASCEND_OPT_CONFIG` | `configs/example_glm53_lightning_indexer.json` | Path to target operator/workload JSON spec |
+| `ASCEND_OPT_CONFIG` | `configs/deepseek_v32_sfa_codeagent_docker.json` | Path to target operator/workload JSON spec |
 | `ASCEND_OPT_TRANSPORT` | `acp` | wfpy `@agent` transport (`acp` for real runs, `mock` for offline tests) |
-| `ASCEND_OPT_CONNECTOR` | `opencode` | ACP connector name |
-| `ASCEND_OPT_MODEL` | `deepseek-v4.1-flash` | Model ID offered by the connector |
+| `ASCEND_OPT_CONNECTOR` | from JSON `agent.connector` (default `codeagent`) | ACP connector name (`codeagent`, `gemini`, `opencode`, ...) |
+| `ASCEND_OPT_MODEL` | from JSON `agent.model` | Model ID offered by the connector (empty = connector default) |
+| `ASCEND_OPT_WORK_ROOT` | from JSON `execution.work_root` | Override workspace directory where builds/worktrees are created |
 | `ASCEND_OPT_NPU_DEVICES` | `0` | Comma-separated NPU device IDs available to `NpuRunner` |
 | `ASCEND_OPT_MAX_WORKERS` | `4` | Max concurrent branches inside dynamic chunk/hypothesis child workflows |
 | `ASCEND_OPT_DRY_RUN_NPU` | `0` | Set to `1` to simulate compile/benchmark without Ascend hardware |

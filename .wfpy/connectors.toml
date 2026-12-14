@@ -1,8 +1,23 @@
 # Project-level wfpy ACP connector configuration.
-# Override machine-specific paths or credentials in ~/.config/wfpy/connectors.toml
-# (never commit API keys here).
+# Override machine-specific binary paths or API keys in ~/.config/wfpy/connectors.toml
+# (never commit credentials here).
+
+[connectors.codeagent]
+# Variant 1: CodeAgent running directly inside the Ascend Docker container.
+# Adjust the command if your container exposes a different ACP subcommand/binary name.
+command = "codeagent acp"
+model = "deepseek-v4.1-flash"
+stuck_timeout_ms = 600000
+stuck_retries = 6
+
+[connectors.gemini]
+# Variant 2: Gemini CLI running locally and targeting ssh huawei-blue-npu + Docker.
+command = "gemini --experimental-acp"
+stuck_timeout_ms = 600000
+stuck_retries = 6
 
 [connectors.opencode]
+# Optional fallback connector.
 command = "opencode acp"
 model = "deepseek-v4.1-flash"
 stuck_timeout_ms = 600000

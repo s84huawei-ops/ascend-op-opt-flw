@@ -4,7 +4,7 @@
 
 1. **Low Context per Agent**: Each `@agent` actor solves a single bounded subproblem with `stateful=False` (or bounded `context_budget=6` inside repair loops) and loads one focused skill from `.wf/skills/<skill>/SKILL.md`.
 2. **Deterministic Control Plane**: Compilation, accuracy checks, NPU benchmarking, `msprof` counter parsing, RAG retrieval, ID assignment, loop budgets, and report formatting all run inside deterministic Python `@task` actors.
-3. **NPU Isolation & Concurrency**: Independent chunks and hypotheses execute via `wfpy` dynamic child workflows bounded by `max_workers`, in isolated workspaces/worktrees, while `NpuRunner` enforces exclusive per-device locks across `ASCEND_RT_VISIBLE_DEVICES`.
+3. **Pluggable Execution Targets & NPU Isolation**: Every run declares an `ExecutionTarget` (`local`, `local_docker`, `ssh`, or `ssh_docker`) with a user-chosen `work_root`. CodeAgent runs directly inside a Docker container (`mode="local"`), while Gemini runs from a local host against `ssh huawei-blue-npu` + `docker exec` under `/home/s84435910/op_workspace` (`mode="ssh_docker"`), keeping generated child graphs and Markdown reports locally. `NpuRunner` enforces exclusive per-device locks across `ASCEND_RT_VISIBLE_DEVICES`.
 4. **Two Entry Points**:
    - `src/optimize_operator.py` (Nodes 1–14): full LuKA-inspired preparation + optimization.
    - `src/optimize_from_owned.py` (Nodes 5–14): starts directly from an existing owned Direct-ACL operator directory.

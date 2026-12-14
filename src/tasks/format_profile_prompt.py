@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from lib.models import OwnedVerifyResult
+from lib.npu_runner import format_execution_context
 from wfpy import Port, action, task
 
 
@@ -27,6 +28,7 @@ class FormatProfilePrompt:
             "shapes": list(owned.run_spec.shapes),
             "benchmark_command": owned.run_spec.benchmark_command,
             "profile_command": owned.run_spec.profile_command,
+            "execution": format_execution_context(owned.run_spec.execution, owned.owned_dir),
         }
         return {
             "AgentRequest": json.dumps(brief, indent=2),

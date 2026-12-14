@@ -1,9 +1,10 @@
-"""NPU-safe command execution with cross-process per-device locking.
+"""NPU-safe command execution with cross-process per-device locking and target routing.
 
-Because wfpy fires independent actors concurrently, two NPU benchmarks running
-on the same device would corrupt latency measurements. ``NpuDevicePool`` uses
-cross-process OS file locks (one lock per device in ``ASCEND_RT_VISIBLE_DEVICES``)
-so at most one benchmark/profile occupies any physical NPU at a time.
+Supports four execution targets via ``ExecutionTarget``:
+- ``local``: direct execution in ``cwd`` (e.g. codeagent inside a Docker container)
+- ``local_docker``: ``docker exec`` into a local container
+- ``ssh``: remote execution over ``ssh <ssh_host>``
+- ``ssh_docker``: ``ssh <ssh_host>`` + ``docker exec`` (e.g. gemini via ``ssh huawei-blue-npu``)
 """
 
 from __future__ import annotations
@@ -12,16 +13,19 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from lib.config import load_runtime_config
+from lib.models import ExecutionTarget
 from lib.parsers import truncate_for_small_model
-from lib.paths import LOCKS_ROOT
+from lib.paths import LOCKS_ROOT, map_to_container_path
 
 try:
     import fcntl
@@ -92,7 +96,6 @@ class NpuDevicePool:
             for dev in self.devices:
                 lock_path = self.lock_dir / f"npu_{dev}.lock"
                 fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
-                # Ensure at least 1 byte exists for Windows msvcrt byte-range locking
                 if os.fstat(fd).st_size == 0:
                     os.write(fd, b"0")
                 if self._try_lock(fd):
@@ -104,6 +107,95 @@ class NpuDevicePool:
                     return
                 os.close(fd)
             time.sleep(poll_interval_s)
+
+
+def build_target_invocation(
+    command: str,
+    cwd: Path | str,
+    *,
+    execution: ExecutionTarget | None = None,
+    device_id: str = "0",
+    extra_env: dict[str, str] | None = None,
+) -> tuple[list[str] | str, bool, str | None]:
+    """Build subprocess invocation ``(args, use_shell, local_cwd)`` for an ``ExecutionTarget``."""
+    target = execution or ExecutionTarget()
+    env_pairs = {
+        "ASCEND_RT_VISIBLE_DEVICES": device_id,
+        "NPU_DEVICE_ID": device_id,
+    }
+    if extra_env:
+        env_pairs.update(extra_env)
+
+    inner_cmd = f"{target.shell_setup} && {command}" if target.shell_setup else command
+
+    if target.mode == "local":
+        return inner_cmd, True, str(cwd)
+
+    if target.mode == "local_docker":
+        if not target.docker_container:
+            raise ValueError("execution.docker_container must be set for local_docker mode")
+        cont_cwd = map_to_container_path(str(cwd), target)
+        argv = ["docker", "exec", "-w", cont_cwd]
+        for k, v in env_pairs.items():
+            argv.extend(["-e", f"{k}={v}"])
+        argv.extend([target.docker_container, "bash", "-lc", inner_cmd])
+        return argv, False, None
+
+    if target.mode == "ssh":
+        if not target.ssh_host:
+            raise ValueError("execution.ssh_host must be set for ssh mode")
+        remote_cwd = str(cwd).replace("\\", "/")
+        exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in env_pairs.items())
+        remote_script = f"cd {shlex.quote(remote_cwd)} && export {exports} && {inner_cmd}"
+        return ["ssh", "-o", "BatchMode=yes", target.ssh_host, remote_script], False, None
+
+    if target.mode == "ssh_docker":
+        if not target.ssh_host:
+            raise ValueError("execution.ssh_host must be set for ssh_docker mode")
+        if not target.docker_container:
+            raise ValueError("execution.docker_container must be set for ssh_docker mode")
+        cont_cwd = map_to_container_path(str(cwd), target)
+        docker_parts = ["docker", "exec", "-w", shlex.quote(cont_cwd)]
+        for k, v in env_pairs.items():
+            docker_parts.extend(["-e", shlex.quote(f"{k}={v}")])
+        docker_parts.extend(
+            [shlex.quote(target.docker_container), "bash", "-lc", shlex.quote(inner_cmd)]
+        )
+        remote_cmd = " ".join(docker_parts)
+        return ["ssh", "-o", "BatchMode=yes", target.ssh_host, remote_cmd], False, None
+
+    raise ValueError(f"Unsupported execution.mode: {target.mode!r}")
+
+
+def format_execution_context(
+    execution: ExecutionTarget,
+    work_dir: str,
+) -> dict[str, Any]:
+    """Return a compact JSON-serializable execution brief for agent prompts."""
+    ctx: dict[str, Any] = {
+        "mode": execution.mode,
+        "work_dir": work_dir.replace("\\", "/") if execution.is_remote else work_dir,
+    }
+    if execution.ssh_host:
+        ctx["ssh_host"] = execution.ssh_host
+    if execution.docker_container:
+        ctx["docker_container"] = execution.docker_container
+        ctx["container_work_dir"] = map_to_container_path(work_dir, execution)
+    if execution.shell_setup:
+        ctx["shell_setup"] = execution.shell_setup
+    if execution.mode == "ssh_docker" and execution.ssh_host and execution.docker_container:
+        cdir = map_to_container_path(work_dir, execution)
+        ctx["example_exec"] = (
+            f"ssh {execution.ssh_host} "
+            f"\"docker exec -w {cdir} {execution.docker_container} bash -lc '<cmd>'\""
+        )
+    elif execution.mode == "local_docker" and execution.docker_container:
+        cdir = map_to_container_path(work_dir, execution)
+        ctx["example_exec"] = f"docker exec -w {cdir} {execution.docker_container} bash -lc '<cmd>'"
+    elif execution.mode == "ssh" and execution.ssh_host:
+        rdir = work_dir.replace("\\", "/")
+        ctx["example_exec"] = f'ssh {execution.ssh_host} "cd {rdir} && <cmd>"'
+    return ctx
 
 
 _LATENCY_RE = re.compile(
@@ -130,7 +222,6 @@ def parse_metrics_from_output(output: str) -> tuple[float | None, int | None, bo
     ub_bytes: int | None = None
     ub_overflow = bool(_UB_OVERFLOW_RE.search(output))
 
-    # Try structured JSON line first
     for line in reversed(output.splitlines()):
         line = line.strip()
         if line.startswith("{") and line.endswith("}"):
@@ -171,11 +262,7 @@ def _dry_run_result(
     device_id: str,
     ub_capacity_bytes: int = 262144,
 ) -> CommandResult:
-    """Deterministic simulator used when ``ASCEND_OPT_DRY_RUN_NPU=1`` (offline CI/mock runs).
-
-    Reads marker files/directives inside ``cwd`` if present so tests can exercise
-    pass, compile failure, accuracy failure, ceiling-test skip, and UB overflow!
-    """
+    """Deterministic simulator used when ``ASCEND_OPT_DRY_RUN_NPU=1`` (offline CI/mock runs)."""
     marker_file = cwd / ".dry_run_state.json"
     state: dict[str, object] = {}
     if marker_file.exists():
@@ -184,13 +271,13 @@ def _dry_run_result(
         except json.JSONDecodeError:
             state = {}
 
-    # Also inspect any patched kernel text for explicit dry-run directives
     patch_text = ""
-    for candidate in sorted(cwd.glob("*.cpp")) + sorted(cwd.glob("*.patch")):
-        try:
-            patch_text += "\n" + candidate.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            pass
+    if cwd.exists():
+        for candidate in sorted(cwd.glob("*.cpp")) + sorted(cwd.glob("*.patch")):
+            try:
+                patch_text += "\n" + candidate.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                pass
 
     digest = int(hashlib.sha256(f"{cwd.name}:{stage}".encode()).hexdigest()[:8], 16)
 
@@ -258,7 +345,6 @@ def _dry_run_result(
         if state.get("dummy_no_bottleneck") or "NO_BOTTLENECK" in patch_text:
             dummy_us = baseline_us * 0.992
         else:
-            # 12% to 24% ceiling reduction depending on chunk/hypothesis
             reduction = 0.12 + (digest % 13) * 0.01
             dummy_us = round(baseline_us * (1.0 - reduction), 3)
         return CommandResult(
@@ -299,7 +385,6 @@ def _dry_run_result(
         )
 
     if stage == "model_benchmark":
-        # 12-layer GLM benchmark in ms
         baseline_ms = float(state.get("baseline_model_ms", 347.44))
         speedup = float(state.get("expected_model_speedup", 1.075))
         opt_ms = round(baseline_ms / speedup, 3)
@@ -313,7 +398,6 @@ def _dry_run_result(
             latency_us=opt_ms,
         )
 
-    # Default: operator benchmark
     baseline_us = float(state.get("baseline_us", 120.0))
     if state.get("fail_speedup") or "FORCE_REGRESSION" in patch_text:
         opt_us = round(baseline_us * 1.03, 3)
@@ -339,34 +423,46 @@ def _dry_run_result(
 
 def run_on_npu(
     command: str,
-    cwd: Path,
+    cwd: Path | str,
     *,
     stage: str,
+    execution: ExecutionTarget | None = None,
     needs_npu_lock: bool = True,
     timeout_s: int = 1200,
     ub_capacity_bytes: int = 262144,
     extra_env: dict[str, str] | None = None,
 ) -> CommandResult:
-    """Execute a build/test/benchmark command with optional exclusive NPU device lock."""
+    """Execute a build/test/benchmark command on the configured ExecutionTarget."""
     cfg = load_runtime_config()
     pool = NpuDevicePool(cfg.npu_devices)
+    target = execution or ExecutionTarget()
 
     def _exec(device_id: str) -> CommandResult:
         if cfg.dry_run_npu:
-            return _dry_run_result(stage, cwd, device_id, ub_capacity_bytes=ub_capacity_bytes)
+            return _dry_run_result(
+                stage, Path(str(cwd)), device_id, ub_capacity_bytes=ub_capacity_bytes
+            )
 
+        args, use_shell, local_cwd = build_target_invocation(
+            command,
+            cwd,
+            execution=target,
+            device_id=device_id,
+            extra_env=extra_env,
+        )
         env = os.environ.copy()
-        env["ASCEND_RT_VISIBLE_DEVICES"] = device_id
-        env["NPU_DEVICE_ID"] = device_id
-        if extra_env:
-            env.update(extra_env)
+        if target.mode == "local":
+            env["ASCEND_RT_VISIBLE_DEVICES"] = device_id
+            env["NPU_DEVICE_ID"] = device_id
+            if extra_env:
+                env.update(extra_env)
 
         t0 = time.monotonic()
         try:
             proc = subprocess.run(
-                command,
-                cwd=str(cwd),
-                shell=True,
+                args,
+                cwd=local_cwd,
+                shell=use_shell,
                 capture_output=True,
                 text=True,
                 timeout=timeout_s,

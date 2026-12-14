@@ -1,0 +1,36 @@
+{
+  "model_name": "deepseek-v3.2",
+  "model_path": "/mnt/paas/models/DeepSeek-V3.2",
+  "operator_name": "sparse-flash-attention",
+  "reference_api": "torch_npu.npu_sparse_flash_attention",
+  "soc_version": "Ascend950DT_9582",
+  "cann_root": "/usr/local/Ascend/ascend-toolkit/latest",
+  "owned_source_dir": "",
+  "workload_description": "DeepSeek-V3.2 Sparse Flash Attention (SFA) decode and prefill shapes via ssh huawei-blue-npu inside Docker",
+  "shapes": [
+    {"name": "decode_kv4k", "q_len": 1, "kv_len": 4096, "batch": 16, "topk": 2048, "dtype": "bf16"},
+    {"name": "decode_kv32k", "q_len": 1, "kv_len": 32768, "batch": 16, "topk": 2048, "dtype": "bf16"},
+    {"name": "prefill_kv8k", "q_len": 4096, "kv_len": 8192, "batch": 1, "topk": 2048, "dtype": "bf16"}
+  ],
+  "agent": {
+    "connector": "gemini",
+    "model": ""
+  },
+  "execution": {
+    "mode": "ssh_docker",
+    "work_root": "/home/s84435910/op_workspace",
+    "ssh_host": "huawei-blue-npu",
+    "docker_container": "YOUR_DOCKER_CONTAINER_NAME",
+    "docker_mount_host": "/home/s84435910/op_workspace",
+    "docker_mount_container": "/home/s84435910/op_workspace",
+    "shell_setup": "source /usr/local/Ascend/ascend-toolkit/set_env.sh"
+  },
+  "build_command": "bash build.sh",
+  "correctness_command": "bash run_correctness.sh",
+  "benchmark_command": "bash run_benchmark.sh",
+  "profile_command": "bash run_profile.sh",
+  "model_benchmark_command": "bash run_model_bench.sh",
+  "papers_dir": "papers",
+  "reports_root": "reports",
+  "ub_capacity_bytes": 262144
+}

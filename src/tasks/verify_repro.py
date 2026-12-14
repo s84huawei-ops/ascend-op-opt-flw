@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
+from lib.config import load_runtime_config
 from lib.models import ReproResult, WorkloadSpec
 from lib.npu_runner import run_on_npu
 from lib.parsers import extract_json_object
+from lib.paths import ensure_target_dir, join_target_path
 from wfpy import Port, action, task
 
 
@@ -21,18 +21,25 @@ class VerifyRepro:
 
     @action(consumes={"WorkloadIn": 1, "AgentReply": 1}, produces={"ReproOut": 1})
     def verify(self, workload: WorkloadSpec, reply: str) -> ReproResult:
+        cfg = load_runtime_config()
         run_spec = workload.run_spec
         data = extract_json_object(reply, default={})
         raw_dir = str(data.get("repro_dir", "repro_workspace")).strip()
-        repro_dir = Path(raw_dir)
-        if not repro_dir.is_absolute():
-            repro_dir = Path(run_spec.workspace_dir) / raw_dir
-        repro_dir.mkdir(parents=True, exist_ok=True)
+        if raw_dir.startswith("/") or (len(raw_dir) > 1 and raw_dir[1] == ":"):
+            repro_dir = raw_dir
+        else:
+            repro_dir = join_target_path(
+                run_spec.workspace_dir,
+                raw_dir,
+                execution=run_spec.execution,
+            )
+        ensure_target_dir(repro_dir, execution=run_spec.execution, dry_run=cfg.dry_run_npu)
 
         bench = run_on_npu(
             run_spec.benchmark_command,
             repro_dir,
             stage="repro_benchmark",
+            execution=run_spec.execution,
             needs_npu_lock=True,
             ub_capacity_bytes=run_spec.ub_capacity_bytes,
         )
@@ -48,6 +55,6 @@ class VerifyRepro:
             reproduced_us=repro_us,
             parity_ratio=round(ratio, 4),
             within_parity=within,
-            repro_dir=str(repro_dir),
+            repro_dir=repro_dir,
             notes=str(data.get("notes", "")),
         )

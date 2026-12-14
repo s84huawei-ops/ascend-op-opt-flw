@@ -256,7 +256,7 @@ from lib.models import AllHypothesesSummary, HypothesisOutcome, ProfileSummary, 
 from workflows.merge_and_report import merge_and_report
 
 rs = RunSpec(
-    model_name="m", operator_name="op", reference_api="api", soc_version="Ascend950DT_9582",
+    model_name="m", model_path="", operator_name="op", reference_api="api", soc_version="Ascend950DT_9582",
     cann_root="", owned_source_dir=r"{owned_dir}", workload_description="", shapes=(),
     build_command="bash build.sh", correctness_command="bash run_correctness.sh",
     benchmark_command="bash run_benchmark.sh", profile_command="bash run_profile.sh",

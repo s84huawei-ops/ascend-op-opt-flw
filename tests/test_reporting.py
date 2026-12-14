@@ -23,6 +23,7 @@ def test_report_layout_and_sentence_rules(tmp_path: Path) -> None:
 
     run_spec = RunSpec(
         model_name="glm53",
+        model_path="/mnt/paas/models/glm53",
         operator_name="quant-lightning-indexer",
         reference_api="torch_npu.npu_quant_lightning_indexer",
         soc_version="Ascend950DT_9582",

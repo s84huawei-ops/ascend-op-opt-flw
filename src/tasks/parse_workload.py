@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from lib.models import RunSpec, WorkloadSpec
+from lib.npu_runner import format_execution_context
 from lib.parsers import extract_json_object
 from wfpy import Port, action, task
 
@@ -41,13 +42,15 @@ class ParseWorkload:
             notes=str(data.get("notes", "")),
         )
         repro_brief = {
+            "model_name": run_spec.model_name,
+            "model_path": run_spec.model_path,
             "operator_name": run_spec.operator_name,
             "reference_api": run_spec.reference_api,
             "soc_version": run_spec.soc_version,
             "source_path": workload.source_path,
             "dispatch_hint": workload.dispatch_hint,
             "shapes": list(run_spec.shapes),
-            "workspace_dir": run_spec.workspace_dir,
+            "execution": format_execution_context(run_spec.execution, run_spec.workspace_dir),
         }
         return {
             "WorkloadOut": workload,

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from lib.models import OwnedSourceRequest, ReproResult
+from lib.npu_runner import format_execution_context
+from lib.paths import join_target_path
 from wfpy import Port, action, task
 
 
@@ -38,6 +39,7 @@ class OwnLoopDispatch:
             "build_command": req.run_spec.build_command,
             "correctness_command": req.run_spec.correctness_command,
             "benchmark_command": req.run_spec.benchmark_command,
+            "execution": format_execution_context(req.run_spec.execution, req.owned_dir),
             "previous_error": req.previous_error,
         }
         return {
@@ -47,7 +49,11 @@ class OwnLoopDispatch:
 
     @action(consumes={"Initial": 1}, produces={"AgentRequest": 1, "AttemptMeta": 1})
     def from_initial(self, repro: ReproResult) -> dict[str, object]:
-        owned_dir = str(Path(repro.run_spec.workspace_dir) / "owned_operator")
+        owned_dir = join_target_path(
+            repro.run_spec.workspace_dir,
+            "owned_operator",
+            execution=repro.run_spec.execution,
+        )
         req = OwnedSourceRequest(
             run_spec=repro.run_spec,
             repro_dir=repro.repro_dir,

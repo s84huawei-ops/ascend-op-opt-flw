@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import PurePosixPath
 
+from lib.config import load_runtime_config
 from lib.models import DummyAblationResult, OptAttemptRequest
-from lib.paths import create_isolated_workspace
+from lib.npu_runner import format_execution_context
+from lib.paths import create_isolated_workspace, join_target_path
 from wfpy import Port, action, task
 
 
@@ -31,10 +33,13 @@ class OptLoopDispatch:
     def _build(req: OptAttemptRequest) -> dict[str, object]:
         ab = req.ablation
         hyp = ab.hypothesis
+        exec_target = ab.research.profile.run_spec.execution
+        kernel_name = PurePosixPath(ab.research.profile.kernel_file.replace("\\", "/")).name
+        kernel_in_wt = join_target_path(req.worktree_dir, kernel_name, execution=exec_target)
         payload = {
             "attempt": req.attempt,
             "worktree_dir": req.worktree_dir,
-            "kernel_file": str(Path(req.worktree_dir) / Path(ab.research.profile.kernel_file).name),
+            "kernel_file": kernel_in_wt,
             "chunk_id": f"{hyp.chunk_index:02d}-{hyp.chunk_name}",
             "hyp_id": f"{hyp.hyp_index:02d}-{hyp.hyp_name}",
             "kind": hyp.kind,
@@ -46,6 +51,7 @@ class OptLoopDispatch:
             "ceiling_speedup": ab.ceiling_speedup,
             "ub_used_bytes": ab.research.profile.ub_used_bytes,
             "ub_capacity_bytes": ab.research.profile.ub_capacity_bytes,
+            "execution": format_execution_context(exec_target, req.worktree_dir),
             "previous_error": req.previous_error,
         }
         return {
@@ -55,19 +61,30 @@ class OptLoopDispatch:
 
     @action(consumes={"Initial": 1}, produces={"AgentRequest": 1, "AttemptMeta": 1})
     def from_initial(self, ab: DummyAblationResult) -> dict[str, object]:
+        cfg = load_runtime_config()
         hyp = ab.hypothesis
-        # Start from a CLEAN copy of the baseline owned operator (never from dummy_worktree!)
-        source_dir = Path(ab.research.profile.owned_dir)
-        opt_dir = (
-            Path(ab.research.profile.run_spec.workspace_dir)
-            / f"chunk_{hyp.chunk_index:02d}_{hyp.chunk_name}"
-            / f"hyp_{hyp.hyp_index:02d}_{hyp.hyp_name}"
-            / "opt_worktree"
+        exec_target = ab.research.profile.run_spec.execution
+        opt_dir = join_target_path(
+            ab.research.profile.run_spec.workspace_dir,
+            f"chunk_{hyp.chunk_index:02d}_{hyp.chunk_name}",
+            f"hyp_{hyp.hyp_index:02d}_{hyp.hyp_name}",
+            "opt_worktree",
+            execution=exec_target,
         )
-        wt = create_isolated_workspace(source_dir, opt_dir)
+        wt = create_isolated_workspace(
+            ab.research.profile.owned_dir,
+            opt_dir,
+            execution=exec_target,
+            dry_run=cfg.dry_run_npu,
+        )
+        wt_str = (
+            str(wt).replace("\\", "/")
+            if (exec_target.is_remote and not cfg.dry_run_npu)
+            else str(wt)
+        )
         req = OptAttemptRequest(
             ablation=ab,
-            worktree_dir=str(wt),
+            worktree_dir=wt_str,
             attempt=1,
             previous_error="",
         )

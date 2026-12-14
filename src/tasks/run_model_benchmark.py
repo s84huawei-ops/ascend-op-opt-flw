@@ -1,8 +1,6 @@
-"""Node 13 deterministic runner: executes the enclosing 12-layer model benchmark (~10 min)."""
+"""Node 13 deterministic runner: executes the enclosing model benchmark via NpuRunner."""
 
 from __future__ import annotations
-
-from pathlib import Path
 
 from lib.models import MergeResult, ModelBenchmarkResult
 from lib.npu_runner import run_on_npu
@@ -12,7 +10,7 @@ from wfpy import Port, action, task
 
 @task
 class RunModelBenchmark:
-    """Runs the full/12-layer enclosing model benchmark via NpuRunner after Merge."""
+    """Runs the enclosing model benchmark via NpuRunner on baseline vs merged kernel."""
 
     class Ports:
         MergeIn = Port[MergeResult](direction="in")
@@ -32,24 +30,29 @@ class RunModelBenchmark:
                 skipped=True,
             )
 
-        base_dir = Path(merge.summary.profile.owned_dir)
-        merged_dir = Path(merge.merged_workspace_dir)
+        base_env = {"ASCEND_OPT_BENCH_VARIANT": "baseline"}
+        opt_env = {"ASCEND_OPT_BENCH_VARIANT": "optimized"}
+        if run_spec.model_path:
+            base_env["ASCEND_OPT_MODEL_PATH"] = run_spec.model_path
+            opt_env["ASCEND_OPT_MODEL_PATH"] = run_spec.model_path
 
         base_res = run_on_npu(
             cmd,
-            base_dir,
+            merge.summary.profile.owned_dir,
             stage="model_benchmark",
+            execution=run_spec.execution,
             needs_npu_lock=True,
             timeout_s=3600,
-            extra_env={"ASCEND_OPT_BENCH_VARIANT": "baseline"},
+            extra_env=base_env,
         )
         opt_res = run_on_npu(
             cmd,
-            merged_dir,
+            merge.merged_workspace_dir,
             stage="model_benchmark",
+            execution=run_spec.execution,
             needs_npu_lock=True,
             timeout_s=3600,
-            extra_env={"ASCEND_OPT_BENCH_VARIANT": "optimized"},
+            extra_env=opt_env,
         )
 
         base_json = extract_json_object(base_res.stdout, default={})
@@ -60,8 +63,10 @@ class RunModelBenchmark:
         speedup = (base_ms / opt_ms) if opt_ms > 0 else 1.0
 
         log_text = (
-            f"[baseline device={base_res.device_id} rc={base_res.returncode}] {base_res.stdout}\n"
-            f"[merged   device={opt_res.device_id} rc={opt_res.returncode}] {opt_res.stdout}\n"
+            f"[baseline mode={run_spec.execution.mode} device={base_res.device_id} rc={base_res.returncode}] "
+            f"{base_res.stdout}\n"
+            f"[merged   mode={run_spec.execution.mode} device={opt_res.device_id} rc={opt_res.returncode}] "
+            f"{opt_res.stdout}\n"
             f"{opt_res.stderr}"
         ).strip()
 

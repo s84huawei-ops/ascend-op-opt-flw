@@ -23,10 +23,56 @@ def to_json_dict(obj: Any) -> Any:
 
 
 @dataclass(frozen=True)
+class ExecutionTarget:
+    """Where operator source lives and where build/NPU commands execute.
+
+    Supported modes:
+    - ``local``: direct execution in ``work_root`` (e.g. codeagent inside Docker)
+    - ``local_docker``: ``docker exec`` into a local container
+    - ``ssh``: remote execution over ``ssh <ssh_host>``
+    - ``ssh_docker``: ``ssh <ssh_host>`` + ``docker exec`` (e.g. gemini via ssh huawei-blue-npu)
+    """
+
+    mode: str = "local"  # "local" | "local_docker" | "ssh" | "ssh_docker"
+    work_root: str = ""
+    ssh_host: str = ""
+    docker_container: str = ""
+    docker_mount_host: str = ""
+    docker_mount_container: str = ""
+    shell_setup: str = ""
+
+    @property
+    def is_remote(self) -> bool:
+        return self.mode in {"ssh", "ssh_docker"}
+
+    @property
+    def uses_docker(self) -> bool:
+        return self.mode in {"local_docker", "ssh_docker"}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> ExecutionTarget:
+        if not data:
+            return cls()
+        mode = str(data.get("mode", "local")).strip().lower()
+        if mode not in {"local", "local_docker", "ssh", "ssh_docker"}:
+            raise ValueError(f"Unsupported execution.mode: {mode!r}")
+        return cls(
+            mode=mode,
+            work_root=str(data.get("work_root", "")).strip(),
+            ssh_host=str(data.get("ssh_host", "")).strip(),
+            docker_container=str(data.get("docker_container", "")).strip(),
+            docker_mount_host=str(data.get("docker_mount_host", "")).strip(),
+            docker_mount_container=str(data.get("docker_mount_container", "")).strip(),
+            shell_setup=str(data.get("shell_setup", "")).strip(),
+        )
+
+
+@dataclass(frozen=True)
 class RunSpec:
     """Top-level operator optimization job specification."""
 
     model_name: str
+    model_path: str
     operator_name: str
     reference_api: str
     soc_version: str
@@ -44,11 +90,19 @@ class RunSpec:
     ub_capacity_bytes: int
     workspace_dir: str
     report_dir: str
+    execution: ExecutionTarget = field(default_factory=ExecutionTarget)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RunSpec:
+        exec_raw = data.get("execution")
+        execution = (
+            exec_raw
+            if isinstance(exec_raw, ExecutionTarget)
+            else ExecutionTarget.from_dict(exec_raw if isinstance(exec_raw, dict) else None)
+        )
         return cls(
             model_name=str(data["model_name"]),
+            model_path=str(data.get("model_path", "")),
             operator_name=str(data["operator_name"]),
             reference_api=str(data["reference_api"]),
             soc_version=str(data["soc_version"]),
@@ -68,6 +122,7 @@ class RunSpec:
             ub_capacity_bytes=int(data.get("ub_capacity_bytes", 262144)),
             workspace_dir=str(data.get("workspace_dir", "")),
             report_dir=str(data.get("report_dir", "")),
+            execution=execution,
         )
 
 

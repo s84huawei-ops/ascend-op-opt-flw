@@ -1,5 +1,6 @@
 {
   "model_name": "glm53-w4a4c8",
+  "model_path": "/mnt/paas/models/GLM-5.3-w4a4c8-mxfp4-22407b79",
   "operator_name": "quant-lightning-indexer",
   "reference_api": "torch_npu.npu_quant_lightning_indexer",
   "soc_version": "Ascend950DT_9582",
@@ -11,6 +12,19 @@
     {"name": "decode_kv16k", "q_len": 1, "kv_len": 16384, "batch": 16, "topk": 2048, "dtype": "fp8"},
     {"name": "prefill_kv8k", "q_len": 4096, "kv_len": 8192, "batch": 1, "topk": 2048, "dtype": "fp8"}
   ],
+  "agent": {
+    "connector": "codeagent",
+    "model": "deepseek-v4.1-flash"
+  },
+  "execution": {
+    "mode": "local",
+    "work_root": "",
+    "ssh_host": "",
+    "docker_container": "",
+    "docker_mount_host": "",
+    "docker_mount_container": "",
+    "shell_setup": ""
+  },
   "build_command": "bash build.sh",
   "correctness_command": "bash run_correctness.sh",
   "benchmark_command": "bash run_benchmark.sh",

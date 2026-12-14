@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_DIR="${ASCEND_OPT_OUT_DIR:-$REPO_ROOT/wf-out}"
-CONFIG_PATH="${ASCEND_OPT_CONFIG:-$REPO_ROOT/configs/example_glm53_lightning_indexer.json}"
+CONFIG_PATH="${ASCEND_OPT_CONFIG:-$REPO_ROOT/configs/deepseek_v32_sfa_codeagent_docker.json}"
 
 cmd="${1:-help}"
 shift || true
@@ -17,6 +17,14 @@ case "$cmd" in
     ;;
   from-owned)
     exec wfpy run "$REPO_ROOT/src/optimize_from_owned.py" --out-dir "$OUT_DIR" "$@"
+    ;;
+  codeagent-sfa)
+    ASCEND_OPT_CONFIG="$REPO_ROOT/configs/deepseek_v32_sfa_codeagent_docker.json" \
+    exec wfpy run "$REPO_ROOT/src/optimize_operator.py" --out-dir "$OUT_DIR" "$@"
+    ;;
+  gemini-sfa)
+    ASCEND_OPT_CONFIG="$REPO_ROOT/configs/deepseek_v32_sfa_gemini_ssh_docker.json" \
+    exec wfpy run "$REPO_ROOT/src/optimize_operator.py" --out-dir "$OUT_DIR" "$@"
     ;;
   mock-test)
     ASCEND_OPT_TRANSPORT=mock \
@@ -46,8 +54,10 @@ case "$cmd" in
 Usage: ./run.sh <subcommand> [args...]
 
 Subcommands:
-  full             Run full optimization pipeline (Nodes 1-14)
+  full             Run full optimization pipeline (Nodes 1-14) using ASCEND_OPT_CONFIG
   from-owned       Run optimization from existing owned Ascend C source (Nodes 5-14)
+  codeagent-sfa    Run DeepSeek-V3.2 SFA profile for CodeAgent inside a Docker container
+  gemini-sfa       Run DeepSeek-V3.2 SFA profile for Gemini via ssh huawei-blue-npu + Docker
   mock-test        Offline end-to-end smoke run of full pipeline (transport=mock, dry-run NPU)
   mock-from-owned  Offline end-to-end smoke run from owned source
   plan             Export wfpy JSON graph plans for both top-level workflows
